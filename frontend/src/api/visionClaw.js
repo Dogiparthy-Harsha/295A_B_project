@@ -1,41 +1,18 @@
 // Vision API Interface for AR Shopping Assistant
 // Connects to version_1 backend on port 8000
 
-const API_BASE_URL = 'http://localhost:8000';
+export const API_BASE_URL = 'http://192.168.1.233:8000';
 
-let authToken = null;
 let conversationHistory = [];
 
 /**
- * Register or login a guest user and get an auth token
+ * Retrieves the auth token from localStorage.
+ * Throws an error if the user is not authenticated.
  */
-const ensureAuth = async () => {
-    if (authToken) return authToken;
-
-    const guestUser = {
-        username: 'ar_guest_' + Math.random().toString(36).substring(7),
-        password: 'ArGuest2026!Secure'
-    };
-
-    try {
-        // Try to register
-        const regRes = await fetch(`${API_BASE_URL}/register`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(guestUser),
-        });
-
-        if (regRes.ok) {
-            const data = await regRes.json();
-            authToken = data.access_token;
-            console.log(">>> Auth: Registered guest user");
-            return authToken;
-        }
-    } catch (error) {
-        console.error("Auth registration error:", error);
-    }
-
-    throw new Error("Failed to authenticate with backend");
+const ensureAuth = () => {
+    const token = localStorage.getItem('auth_token');
+    if (!token) throw new Error("User not authenticated. Please log in.");
+    return token;
 };
 
 /**
@@ -80,7 +57,7 @@ export const captureFrame = (videoElement) => {
  */
 export const sendMessage = async (sessionId, message, imageData = null) => {
     try {
-        const token = await ensureAuth();
+        const token = ensureAuth();
 
         const payload = {
             message: message,
@@ -133,4 +110,185 @@ export const sendMessage = async (sessionId, message, imageData = null) => {
         console.error(">>> sendMessage: Vision API Error:", error);
         throw error;
     }
+};
+
+/**
+ * Triggers the backend sharing integration
+ * @param {string} method "email" or "whatsapp"
+ * @param {object} results rawResults object containing amazon and ebay arrays
+ */
+export const shareResults = async (method, results) => {
+    try {
+        const token = ensureAuth();
+        const payload = { method, results };
+        
+        const response = await fetch(`${API_BASE_URL}/share`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`,
+            },
+            body: JSON.stringify(payload),
+        });
+
+        if (!response.ok) {
+            const errText = await response.text();
+            throw new Error(`Share API error: ${response.status} - ${errText}`);
+        }
+
+        return await response.json();
+    } catch (error) {
+        console.error(">>> shareResults Error:", error);
+        throw error;
+    }
+};
+
+/* --- Phase 3 Dashboard API Hooks --- */
+
+export const getConversations = async () => {
+    try {
+        const token = ensureAuth();
+        const response = await fetch(`${API_BASE_URL}/conversations`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) throw new Error("Failed to fetch conversations");
+        return await response.json();
+    } catch (err) {
+        console.error(err);
+        return [];
+    }
+};
+
+export const getHistoryById = async (conversationId) => {
+    try {
+        const token = ensureAuth();
+        const response = await fetch(`${API_BASE_URL}/conversations/${conversationId}`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) throw new Error("Failed to fetch history");
+        return await response.json();
+    } catch (err) {
+        console.error(err);
+        return null;
+    }
+}
+
+export const getWishlist = async () => {
+    try {
+        const token = ensureAuth();
+        const response = await fetch(`${API_BASE_URL}/wishlist`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) throw new Error("Failed to fetch wishlist");
+        return await response.json();
+    } catch (err) {
+        console.error(err);
+        return [];
+    }
+};
+
+export const addToWishlist = async (item) => {
+    try {
+        const token = ensureAuth();
+        const response = await fetch(`${API_BASE_URL}/wishlist`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify(item)
+        });
+        if (!response.ok) throw new Error("Failed to save item");
+        return await response.json();
+    } catch (err) {
+        console.error(err);
+        throw err;
+    }
+};
+
+export const removeFromWishlist = async (itemId) => {
+    try {
+        const token = ensureAuth();
+        const response = await fetch(`${API_BASE_URL}/wishlist/${itemId}`, {
+            method: 'DELETE',
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) throw new Error("Failed to remove item");
+        return await response.json();
+    } catch (err) {
+        console.error(err);
+        throw err;
+    }
+};
+
+export const getProfile = async () => {
+    try {
+        const token = ensureAuth();
+        const response = await fetch(`${API_BASE_URL}/me`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) throw new Error("Failed to fetch profile");
+        return await response.json();
+    } catch (err) {
+        console.error(err);
+        return null;
+    }
+};
+
+export const changePassword = async (currentPassword, newPassword) => {
+    const token = ensureAuth();
+    const response = await fetch(`${API_BASE_URL}/me/password`, {
+        method: 'PUT',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "Failed to change password");
+    return data;
+};
+
+export const getProfileStats = async () => {
+    try {
+        const token = ensureAuth();
+        const response = await fetch(`${API_BASE_URL}/me/stats`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) throw new Error("Failed to fetch stats");
+        return await response.json();
+    } catch (err) {
+        console.error(err);
+        return null;
+    }
+};
+
+export const getPreferences = async () => {
+    try {
+        const token = ensureAuth();
+        const response = await fetch(`${API_BASE_URL}/me/preferences`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) throw new Error("Failed to fetch preferences");
+        return await response.json();
+    } catch (err) {
+        console.error(err);
+        return null;
+    }
+};
+
+export const updatePreferences = async (data) => {
+    const token = ensureAuth();
+    const response = await fetch(`${API_BASE_URL}/me/preferences`, {
+        method: 'PUT',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify(data)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "Failed to update preferences");
+    return result;
 };

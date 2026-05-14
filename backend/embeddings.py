@@ -59,6 +59,7 @@ class EmbeddingService:
     def store_message(
         self, 
         user_id: int, 
+        username: str,
         conversation_id: int, 
         message: str, 
         role: str,
@@ -90,6 +91,7 @@ class EmbeddingService:
             # Prepare metadata
             vector_metadata = {
                 "user_id": user_id,
+                "username": username,
                 "conversation_id": conversation_id,
                 "message": message[:1000],  # Limit message length in metadata
                 "role": role,
@@ -116,6 +118,7 @@ class EmbeddingService:
     def search_similar(
         self, 
         user_id: int, 
+        username: str,
         query: str, 
         top_k: int = 5,
         filter_metadata: Optional[Dict] = None
@@ -139,7 +142,7 @@ class EmbeddingService:
                 return []
             
             # Build filter
-            filter_dict = {"user_id": user_id}
+            filter_dict = {"user_id": user_id, "username": username}
             if filter_metadata:
                 filter_dict.update(filter_metadata)
             
@@ -168,7 +171,7 @@ class EmbeddingService:
             print(f"✗ Error searching Pinecone: {e}")
             return []
     
-    def get_user_context(self, user_id: int, query: str, top_k: int = 3) -> str:
+    def get_user_context(self, user_id: int, username: str, query: str, top_k: int = 3) -> str:
         """
         Get formatted context from user's past conversations
         
@@ -181,7 +184,7 @@ class EmbeddingService:
             Formatted context string for AI prompt
         """
         # Search for similar past messages
-        similar_messages = self.search_similar(user_id, query, top_k=10)  # Get more results
+        similar_messages = self.search_similar(user_id, username, query, top_k=10)  # Get more results
         
         if not similar_messages:
             return ""

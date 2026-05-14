@@ -152,39 +152,82 @@ class eBaySearch:
 # NEW RainforestSearch CLASS
 # ==============================================================================
 class RainforestSearch:
-    """Class to handle Rainforest API (Amazon) searches."""
-    
+    """Class to handle Rainforest API (Amazon) searches. NOTE: Replaced by SerperShoppingSearch."""
+
     def __init__(self, api_key: str):
         self.api_key = api_key
         self.base_url = "https://api.rainforestapi.com/request"
-        
+
     def search_items(self, query: str) -> Optional[Dict]:
-        """
-        Search for items on Amazon using Rainforest API.
-        """
+        """Search for items on Amazon using Rainforest API (legacy – credits may be exhausted)."""
         if not self.api_key:
             print("✗ Error: RAINFOREST_API_KEY not found in .env file.")
             return None
-            
-        # These are the parameters for a Rainforest "search" request
         params = {
             "api_key": self.api_key,
             "type": "search",
             "amazon_domain": "amazon.com",
             "search_term": query
         }
-        
         print(f"\nSearching Amazon (via Rainforest) for: '{query}'...")
-        
         try:
             response = requests.get(self.base_url, params=params)
-            response.raise_for_status() # Raises an error for bad responses (4xx or 5xx)
-            
-            # Return the JSON response
-            return response.json() 
-            
+            response.raise_for_status()
+            return response.json()
         except requests.exceptions.RequestException as e:
             print(f"✗ Error searching Amazon (Rainforest): {e}")
+            if hasattr(e, 'response') and e.response is not None:
+                print(f"Response: {e.response.text[:500]}...")
+            return None
+
+
+class SerperShoppingSearch:
+    """Amazon product search via Serper.dev Google Shopping API (active replacement)."""
+
+    SERPER_URL = "https://google.serper.dev/shopping"
+
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+
+    def search_items(self, query: str, limit: int = 4) -> Optional[Dict]:
+        """
+        Search Google Shopping (Amazon-biased) via Serper.dev.
+        Returns a dict shaped like: {"search_results": [...]} for drop-in compat.
+        """
+        if not self.api_key:
+            print("✗ Error: SERPER_API_KEY not found in .env file.")
+            return None
+
+        headers = {
+            "X-API-KEY": self.api_key,
+            "Content-Type": "application/json",
+        }
+        payload = {"q": f"{query} amazon", "num": limit * 2}
+
+        print(f"\nSearching Amazon (via Serper Shopping) for: '{query}'...")
+        try:
+            response = requests.post(self.SERPER_URL, headers=headers, json=payload, timeout=10)
+            response.raise_for_status()
+            data = response.json()
+
+            # Normalise to Rainforest-compatible shape so callers don't need updating
+            shopping = data.get("shopping", [])
+            search_results = []
+            for item in shopping[:limit]:
+                rating = item.get("rating")
+                count = item.get("ratingCount")
+                search_results.append({
+                    "title": item.get("title"),
+                    "price": {"raw": item.get("price")},
+                    "rating": rating,
+                    "ratings_total": count,
+                    "link": item.get("link"),
+                    "image": item.get("imageUrl"),
+                })
+            return {"search_results": search_results}
+
+        except requests.exceptions.RequestException as e:
+            print(f"✗ Error searching via Serper: {e}")
             if hasattr(e, 'response') and e.response is not None:
                 print(f"Response: {e.response.text[:500]}...")
             return None

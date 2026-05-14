@@ -30,33 +30,45 @@ export default function useVoiceCommands() {
     }, 500);
   }, []);
 
-  const processCommand = useCallback((command) => {
-    console.log("Heard:", command);
+  const processCommand = useCallback((command, isFinal = true) => {
+    console.log(`Heard (${isFinal ? 'FINAL' : 'INTERIM'}):`, command);
 
     const wakeWords = ['hey cart', 'hey kurt', 'cake cart', 'hey kat', 'hey god',
-      'hair cut', 'haircut', 'hey caught', 'hey karth', 'hey card'];
+      'hair cut', 'haircut', 'hey caught', 'hey karth', 'hey card', 'take part', 'take cart', 'hey part', 'hey tart'];
     const isWakeWord = wakeWords.some(word => command.includes(word));
 
     const captureCommands = ['i want this', 'check this item', 'check this out',
       'what is this', 'i want this item'];
 
+    const stopCommands = ['stop', 'stop listening', 'end session', 'goodbye',
+      'good bye', 'thank you', 'thanks', "that's all", 'thats all',
+      'done', 'exit', 'sleep', 'stop now'];
+
     const isCaptureCommand = captureCommands.some(phrase => command.includes(phrase));
+    const isStopCommand = appActiveRef.current && stopCommands.some(phrase =>
+      command === phrase || command.startsWith(phrase + ' ') || command.endsWith(' ' + phrase)
+    );
 
     if (isWakeWord) {
-      console.log(">>> WAKE WORD DETECTED");
+      console.log('>>> WAKE WORD DETECTED');
       setAppActive(true);
       appActiveRef.current = true;
       setLastCommand({ type: 'wake', text: command, timestamp: Date.now() });
+    } else if (isStopCommand) {
+      console.log('>>> STOP COMMAND DETECTED');
+      setAppActive(false);
+      appActiveRef.current = false;
+      setLastCommand({ type: 'stop', text: command, timestamp: Date.now() });
     } else if (isCaptureCommand) {
-      // Always fire capture if we heard a capture phrase — 
-      // appActive might be stale in the closure, so use the ref
-      console.log(">>> CAPTURE COMMAND DETECTED, appActive:", appActiveRef.current);
+      console.log('>>> CAPTURE COMMAND DETECTED, appActive:', appActiveRef.current);
       setLastCommand({ type: 'capture', text: command, timestamp: Date.now() });
-    } else if (appActiveRef.current && command.length > 2) {
-      console.log(">>> GENERAL SPEECH");
+    } else if (isFinal && appActiveRef.current && command.length > 2) {
+      // Only process general speech (sent to LLM) if it's a final transcript
+      console.log('>>> GENERAL SPEECH');
       setLastCommand({ type: 'general', text: command, timestamp: Date.now() });
     }
   }, []);
+
 
   // Initialize speech recognition ONCE
   useEffect(() => {
@@ -91,13 +103,26 @@ export default function useVoiceCommands() {
 
       setTranscript(currentInterim || finalTranscript);
 
-      if (finalTranscript) {
-        processCommand(finalTranscript.toLowerCase().trim());
+      // Strip punctuation for cleaner wake-word detection
+      const cleanInterim = currentInterim.toLowerCase().replace(/[.,!?]/g, '').trim();
+      const cleanFinal = finalTranscript.toLowerCase().replace(/[.,!?]/g, '').trim();
+
+      // Check interim results for wake words so the app wakes up instantly
+      if (cleanInterim) {
+        processCommand(cleanInterim, false);
+      }
+
+      if (cleanFinal) {
+        processCommand(cleanFinal, true);
       }
     };
 
     recognition.onerror = (event) => {
       console.error('Speech recognition error:', event.error);
+      if (event.error === 'network' || event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        recognitionRef.current.fatalError = true;
+        return;
+      }
       if (event.error !== 'aborted') {
         scheduleRestart();
       }
@@ -106,8 +131,13 @@ export default function useVoiceCommands() {
     recognition.onend = () => {
       setIsListening(false);
       isListeningRef.current = false;
-      // Always restart to keep listening
-      scheduleRestart();
+      
+      // Always restart to keep listening unless we hit a fatal error
+      if (recognitionRef.current && recognitionRef.current.fatalError) {
+        console.log('Voice recognition stopped due to fatal error (e.g., network). Refresh to try again.');
+      } else {
+        scheduleRestart();
+      }
     };
 
     recognitionRef.current = recognition;
@@ -176,6 +206,7 @@ export default function useVoiceCommands() {
       if (recognitionRef.current) recognitionRef.current.stop();
       if (restartTimeoutRef.current) clearTimeout(restartTimeoutRef.current);
     },
-    speak
+    speak,
+    simulateCommand: processCommand
   };
 }

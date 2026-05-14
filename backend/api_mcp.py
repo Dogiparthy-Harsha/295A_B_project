@@ -6,6 +6,12 @@ Includes User Authentication and SQLite Persistence
 """
 
 import os
+import sys
+
+# Configure stdout to use utf-8 to prevent UnicodeEncodeError on Windows
+if sys.stdout and hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+
 import uvicorn
 import httpx
 from datetime import datetime, timedelta
@@ -27,7 +33,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 # Import Auth & DB
 import models
 import auth
-from database import engine, get_db
+from notifications import send_email_report
 from database import engine, get_db
 from embeddings import EmbeddingService
 from a2ui_models import A2UIMessage, Card, ListComponent, Image, Button, Text, Box
@@ -85,6 +91,8 @@ except Exception as e:
 class UserCreate(BaseModel):
     username: str
     password: str
+    email: Optional[str] = None
+    phone_number: Optional[str] = None
 
 class Token(BaseModel):
     access_token: str
@@ -111,6 +119,26 @@ class ConversationResponse(BaseModel):
     title: str
     created_at: datetime
 
+class ShareRequest(BaseModel):
+    method: str
+    results: Dict[str, Any]
+
+class WishlistItemInfo(BaseModel):
+    title: str
+    price: Optional[str] = None
+    image_url: Optional[str] = None
+    url: str
+    source: str
+
+class WishlistResponse(BaseModel):
+    id: int
+    title: str
+    price: Optional[str] = None
+    image_url: Optional[str] = None
+    url: str
+    source: str
+    saved_at: datetime
+
 # --- Auth Endpoints ---
 
 @app.post("/register", response_model=Token)
@@ -123,7 +151,12 @@ async def register(user: UserCreate, db: Session = Depends(get_db)):
     auth.validate_password_strength(user.password)
     
     hashed_password = auth.get_password_hash(user.password)
-    db_user = models.User(username=user.username, hashed_password=hashed_password)
+    db_user = models.User(
+        username=user.username, 
+        email=user.email,
+        phone_number=user.phone_number,
+        hashed_password=hashed_password
+    )
     db.add(db_user)
     db.commit()
     db.refresh(db_user)
@@ -146,6 +179,177 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     
     access_token = auth.create_access_token(data={"sub": user.username})
     return {"access_token": access_token, "token_type": "bearer"}
+
+# --- Profile Endpoints ---
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+@app.get("/me")
+def get_profile(
+    current_user: models.User = Depends(auth.get_current_user)
+):
+    return {
+        "username": current_user.username,
+        "email": current_user.email,
+        "phone_number": current_user.phone_number
+    }
+
+@app.put("/me/password")
+def change_password(
+    req: ChangePasswordRequest,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
+):
+    if not auth.verify_password(req.current_password, current_user.hashed_password):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    auth.validate_password_strength(req.new_password)
+    current_user.hashed_password = auth.get_password_hash(req.new_password)
+    db.commit()
+    return {"message": "Password updated successfully"}
+
+@app.get("/me/stats")
+def get_profile_stats(
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Aggregated user statistics for the profile dashboard."""
+    # Total conversations
+    total_conversations = db.query(models.Conversation).filter(
+        models.Conversation.user_id == current_user.id
+    ).count()
+
+    # Total searches (messages that have results attached)
+    total_searches = db.query(models.Chat).join(models.Conversation).filter(
+        models.Conversation.user_id == current_user.id,
+        models.Chat.results.isnot(None)
+    ).count()
+
+    # Wishlist stats
+    wishlist_items = db.query(models.SavedItem).filter(
+        models.SavedItem.user_id == current_user.id
+    ).all()
+    wishlist_count = len(wishlist_items)
+
+    # Favorite platform from wishlist
+    source_counts = {}
+    for item in wishlist_items:
+        src = (item.source or "unknown").lower()
+        source_counts[src] = source_counts.get(src, 0) + 1
+    favorite_platform = max(source_counts, key=source_counts.get) if source_counts else None
+
+    # Recent search topics (from conversation titles, newest first)
+    recent_conversations = db.query(models.Conversation).filter(
+        models.Conversation.user_id == current_user.id
+    ).order_by(models.Conversation.created_at.desc()).limit(10).all()
+    recent_searches = [
+        {"title": c.title, "created_at": c.created_at.isoformat() if c.created_at else None}
+        for c in recent_conversations
+    ]
+
+    # Member since (first conversation date, or fallback)
+    first_conversation = db.query(models.Conversation).filter(
+        models.Conversation.user_id == current_user.id
+    ).order_by(models.Conversation.created_at.asc()).first()
+    member_since = first_conversation.created_at.isoformat() if first_conversation and first_conversation.created_at else None
+
+    # Top searched products (extract from chat results)
+    result_chats = db.query(models.Chat).join(models.Conversation).filter(
+        models.Conversation.user_id == current_user.id,
+        models.Chat.results.isnot(None),
+        models.Chat.role == "assistant"
+    ).order_by(models.Chat.timestamp.desc()).limit(10).all()
+
+    top_products = []
+    seen_titles = set()
+    for chat in result_chats:
+        if chat.results:
+            for source_key in ["amazon", "ebay"]:
+                for item in (chat.results.get(source_key) or []):
+                    title = item.get("title", "")
+                    if title and title not in seen_titles:
+                        seen_titles.add(title)
+                        top_products.append({
+                            "title": title[:80],
+                            "price": item.get("price"),
+                            "source": source_key,
+                            "image_url": item.get("image_url"),
+                        })
+                    if len(top_products) >= 6:
+                        break
+                if len(top_products) >= 6:
+                    break
+        if len(top_products) >= 6:
+            break
+
+    return {
+        "total_conversations": total_conversations,
+        "total_searches": total_searches,
+        "wishlist_count": wishlist_count,
+        "favorite_platform": favorite_platform,
+        "source_breakdown": source_counts,
+        "recent_searches": recent_searches,
+        "top_products": top_products,
+        "member_since": member_since,
+    }
+
+
+# --- Preferences Endpoints ---
+
+class PreferencesUpdate(BaseModel):
+    device_os: Optional[str] = None
+    clothing_size: Optional[str] = None
+    shoe_size: Optional[str] = None
+    gender: Optional[str] = None
+    favorite_color: Optional[str] = None
+    condition_preference: Optional[str] = None
+    budget_range: Optional[str] = None
+    custom_notes: Optional[str] = None
+    custom_fields: Optional[List[Dict[str, str]]] = None  # [{"key": "...", "value": "..."}, ...]
+
+PREF_COLUMNS = [
+    "device_os", "clothing_size", "shoe_size", "gender",
+    "favorite_color", "condition_preference", "budget_range",
+    "custom_notes", "custom_fields"
+]
+
+@app.get("/me/preferences")
+def get_preferences(
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
+):
+    pref = db.query(models.UserPreference).filter(
+        models.UserPreference.user_id == current_user.id
+    ).first()
+    if not pref:
+        return {col: None for col in PREF_COLUMNS}
+    return {col: getattr(pref, col, None) for col in PREF_COLUMNS}
+
+
+@app.put("/me/preferences")
+def update_preferences(
+    data: PreferencesUpdate,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
+):
+    pref = db.query(models.UserPreference).filter(
+        models.UserPreference.user_id == current_user.id
+    ).first()
+
+    if not pref:
+        pref = models.UserPreference(user_id=current_user.id)
+        db.add(pref)
+
+    # Update only the fields that were sent
+    update_data = data.dict(exclude_unset=True)
+    for key, value in update_data.items():
+        if hasattr(pref, key):
+            setattr(pref, key, value)
+
+    db.commit()
+    db.refresh(pref)
+    return {col: getattr(pref, col, None) for col in PREF_COLUMNS}
 
 
 # --- Conversation Endpoints ---
@@ -262,6 +466,73 @@ def delete_conversation(
     return {"message": "Conversation deleted"}
 
 
+# --- Sharing Endpoints ---
+
+@app.post("/share")
+def share_results(
+    payload: ShareRequest,
+    current_user: models.User = Depends(auth.get_current_user)
+):
+    if payload.method == "email":
+        if not current_user.email:
+            raise HTTPException(status_code=400, detail="No email associated with this account")
+            
+        success = send_email_report(current_user.email, payload.results)
+        if not success:
+            raise HTTPException(status_code=500, detail="Failed to send email")
+            
+        return {"status": "success", "message": f"Email sent to {current_user.email}"}
+        
+    raise HTTPException(status_code=400, detail="Unsupported sharing method")
+
+# --- Wishlist Endpoints ---
+
+@app.post("/wishlist", response_model=WishlistResponse)
+def add_to_wishlist(
+    item: WishlistItemInfo,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
+):
+    saved_item = models.SavedItem(
+        user_id=current_user.id,
+        title=item.title,
+        price=item.price,
+        image_url=item.image_url,
+        url=item.url,
+        source=item.source
+    )
+    db.add(saved_item)
+    db.commit()
+    db.refresh(saved_item)
+    return saved_item
+
+@app.get("/wishlist", response_model=List[WishlistResponse])
+def get_wishlist(
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
+):
+    items = db.query(models.SavedItem).filter(
+        models.SavedItem.user_id == current_user.id
+    ).order_by(models.SavedItem.saved_at.desc()).all()
+    return items
+
+@app.delete("/wishlist/{item_id}")
+def remove_from_wishlist(
+    item_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
+):
+    saved_item = db.query(models.SavedItem).filter(
+        models.SavedItem.id == item_id,
+        models.SavedItem.user_id == current_user.id
+    ).first()
+    if not saved_item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    
+    db.delete(saved_item)
+    db.commit()
+    return {"message": "Removed from wishlist"}
+
 # --- Chat Endpoint (Protected) ---
 
 @app.post("/chat", response_model=ChatResponse)
@@ -314,6 +585,7 @@ async def handle_chat(
         try:
             rag_context = embedding_service.get_user_context(
                 user_id=current_user.id,
+                username=current_user.username,
                 query=request.message,
                 top_k=3
             )
@@ -328,7 +600,8 @@ async def handle_chat(
         f"You are a helpful search assistant for eBay and Amazon. Today's date is {current_date}. "
         "Your goal is to ask the user 1-2 follow-up questions to get key details "
         "(like model, color, size, condition, storage, or budget) to refine their search. "
-        "final search query, prefixed with 'FINAL_QUERY:'. "
+        "Once you have enough details to perform a search, you MUST output a single final search query, prefixed exactly with 'FINAL_QUERY:'. "
+        "Do NOT apologize or say you cannot provide links. Your ONLY job is to output the FINAL_QUERY when ready to search. "
         "For the FINAL_QUERY, include the product model and storage/size, but you may include color and condition. "
         "It is MANDATORY to include the current date in the FINAL_QUERY so the research agent knows when to check availability. "
         "For example: 'FINAL_QUERY: iPhone 15 Pro Max 256GB blue new on February 16, 2026' or 'FINAL_QUERY: Samsung S24 Ultra 512GB on February 16, 2026'. "
@@ -357,6 +630,50 @@ async def handle_chat(
             f"Only mention past history if it helps refine the CURRENT search "
             f"(e.g., 'Last time you looked for a similar bag in black, want the same color?')."
         )
+
+    # Inject user preferences into system prompt
+    user_prefs = db.query(models.UserPreference).filter(
+        models.UserPreference.user_id == current_user.id
+    ).first()
+
+    if user_prefs:
+        pref_lines = []
+        if user_prefs.device_os:
+            pref_lines.append(f"- Preferred device/OS: {user_prefs.device_os}")
+        if user_prefs.clothing_size:
+            pref_lines.append(f"- Clothing size: {user_prefs.clothing_size}")
+        if user_prefs.shoe_size:
+            pref_lines.append(f"- Shoe size: {user_prefs.shoe_size}")
+        if user_prefs.gender:
+            pref_lines.append(f"- Gender: {user_prefs.gender}")
+        if user_prefs.favorite_color:
+            pref_lines.append(f"- Favorite color: {user_prefs.favorite_color}")
+        if user_prefs.condition_preference:
+            pref_lines.append(f"- Condition preference: {user_prefs.condition_preference}")
+        if user_prefs.budget_range:
+            pref_lines.append(f"- Budget range: {user_prefs.budget_range}")
+        if user_prefs.custom_notes:
+            pref_lines.append(f"- Notes: {user_prefs.custom_notes}")
+
+        # Include custom user-defined fields
+        if user_prefs.custom_fields and isinstance(user_prefs.custom_fields, list):
+            for field in user_prefs.custom_fields:
+                if isinstance(field, dict) and field.get("key") and field.get("value"):
+                    pref_lines.append(f"- {field['key']}: {field['value']}")
+
+        if pref_lines:
+            system_prompt += (
+                "\n\n=== USER SHOPPING PREFERENCES ===\n"
+                + "\n".join(pref_lines) +
+                "\n=== END PREFERENCES ===\n\n"
+                "IMPORTANT: Use these preferences as DEFAULTS when they are relevant to the "
+                "current search. When you use a preference, briefly mention it — for example, "
+                "'Based on your preferences, I'll look for new items in size L.' "
+                "Do NOT ask the user about details already covered by their preferences "
+                "unless they explicitly say something different. If a preference is NOT "
+                "relevant to the current search, ignore it silently."
+            )
+            print(f"📋 User preferences injected: {len(pref_lines)} fields")
     
     welcome_message = f"Greetings {current_user.username}, I will help you find the best deals on eBay and Amazon. What are you looking for today?"
     
@@ -408,7 +725,8 @@ async def handle_chat(
     try:
         response = ai_client.chat.completions.create(
             model="google/gemini-2.5-flash-lite",
-            messages=messages_for_ai
+            messages=messages_for_ai,
+            max_tokens=1024
         )
         ai_message = response.choices[0].message.content.strip()
         print(f"🤖 AI Raw Response: {ai_message}") # DEBUG PRINT
@@ -585,6 +903,7 @@ async def handle_chat(
             try:
                 embedding_service.store_message(
                     user_id=current_user.id,
+                    username=current_user.username,
                     conversation_id=conversation_id,
                     message=results_message,
                     role="assistant",
@@ -598,6 +917,7 @@ async def handle_chat(
             try:
                 embedding_service.store_message(
                     user_id=current_user.id,
+                    username=current_user.username,
                     conversation_id=conversation_id,
                     message=request.message,
                     role="user"
@@ -632,6 +952,7 @@ async def handle_chat(
             try:
                 embedding_service.store_message(
                     user_id=current_user.id,
+                    username=current_user.username,
                     conversation_id=conversation_id,
                     message=ai_message,
                     role="assistant"
@@ -645,6 +966,7 @@ async def handle_chat(
             try:
                 embedding_service.store_message(
                     user_id=current_user.id,
+                    username=current_user.username,
                     conversation_id=conversation_id,
                     message=request.message,
                     role="user"

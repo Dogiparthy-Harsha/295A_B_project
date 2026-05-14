@@ -1,0 +1,29 @@
+name: CartlogAI
+options:
+  bundleIdPrefix: com.cartlogai
+targets:
+  CartlogAI:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [CartlogAI]
+    dependencies:
+      - package: Porcupine
+    info:
+      path: CartlogAI/Info.plist
+      properties:
+        UILaunchScreen: {}
+        NSCameraUsageDescription: "We need your camera to scan products."
+        NSSpeechRecognitionUsageDescription: "We need speech recognition to search by voice."
+        NSMicrophoneUsageDescription: "We need the microphone for voice search and Hey Cart detection."
+        NSBluetoothAlwaysUsageDescription: "We need Bluetooth to connect to your Meta Glasses."
+        UIBackgroundModes:
+          - audio
+          - bluetooth-central
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+
+packages:
+  Porcupine:
+    url: https://github.com/Picovoice/porcupine-ios.git
+    from: 3.0.2
