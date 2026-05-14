@@ -1,4 +1,4 @@
-# CartlogAI (Prime Apollo v4)
+# CartlogAI 
 
 CartlogAI is a cutting-edge, cross-platform AR Shopping Assistant designed to bridge physical interactions with online marketplaces. By combining real-time computer vision, voice commands, and an intelligent backend system, users can seamlessly search for products across Amazon and eBay by simply pointing their camera at real-world items and using voice interactions.
 
